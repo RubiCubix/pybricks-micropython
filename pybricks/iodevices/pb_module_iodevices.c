@@ -93,6 +93,7 @@ static const mp_rom_map_elem_t iodevices_globals_table[] = {
     #endif
     #if PYBRICKS_PY_IODEVICES_XBOX_CONTROLLER
     { MP_ROM_QSTR(MP_QSTR_XboxController),   MP_ROM_PTR(&pb_type_iodevices_XboxController) },
+    { MP_ROM_QSTR(MP_QSTR_StadiaController), MP_ROM_PTR(&pb_type_iodevices_StadiaController) },
     #endif
 };
 static MP_DEFINE_CONST_DICT(pb_module_iodevices_globals, iodevices_globals_table);
