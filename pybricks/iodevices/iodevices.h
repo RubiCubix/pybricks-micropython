@@ -34,6 +34,7 @@ extern const mp_obj_type_t pb_type_iodevices_BluetoothClassicGamepad;
 
 #if PYBRICKS_PY_IODEVICES_XBOX_CONTROLLER
 extern const mp_obj_type_t pb_type_iodevices_XboxController;
+extern const mp_obj_type_t pb_type_iodevices_StadiaController;
 #endif
 
 #if PYBRICKS_PY_IODEVICES_ANALOG_SENSOR
