@@ -1,0 +1,48 @@
+name: Stadia - Technic Hub
+
+on:
+  push:
+    branches:
+      - feature/stadia-controller
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stadia-technichub-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Initialize MicroPython dependencies
+        run: git -C micropython submodule update --init lib/micropython-lib lib/stm32lib lib/CMSIS_6
+      - name: Build mpy-cross
+        run: make -j2 -C micropython/mpy-cross
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.12.24"
+      - run: uv sync --locked --only-group build
+      - name: Build Technic Hub firmware
+        run: uv run --no-sync make -C bricks/technichub -j2
+      - name: Report firmware size
+        run: |
+          ls -lh bricks/technichub/build/firmware.zip
+          find bricks/technichub/build -name '*.elf' -exec arm-none-eabi-size {} \;
+      - name: Upload firmware
+        uses: actions/upload-artifact@v7
+        with:
+          name: stadia-technichub-firmware
+          path: bricks/technichub/build/firmware.zip
+          if-no-files-found: error
