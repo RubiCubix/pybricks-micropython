@@ -213,7 +213,7 @@ static bool pb_type_xbox_advertisement_response_matches(void *user, const uint8_
         size_t n = strlen(name);
         for (unsigned i = 0; i < length && data[i] && i + data[i] < length; i += data[i] + 1) {
             if ((data[i + 1] == 0x08 || data[i + 1] == 0x09) &&
-                data[i] - 1 >= n && !memcmp(data + i + 2, name, n)) {
+                (size_t)(data[i] - 1) >= n && !memcmp(data + i + 2, name, n)) {
                 return true;
             }
         }
