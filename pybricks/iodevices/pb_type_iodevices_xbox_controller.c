@@ -25,6 +25,7 @@
 #include <pybricks/util_mp/pb_obj_helper.h>
 #include <pybricks/util_pb/pb_error.h>
 
+#include "iodevices.h"
 #include "py/runtime.h"
 #include "py/obj.h"
 #include "py/mperrno.h"
@@ -94,6 +95,7 @@ typedef struct _pb_type_xbox_obj_t {
      * Discovered HID Report characteristic handle.
      */
     uint16_t hid_report_char_handle;
+    bool stadia;
 } pb_type_xbox_obj_t;
 
 // Handles LEGO Wireless protocol messages from the XBOX Device.
@@ -101,6 +103,36 @@ static void pb_type_xbox_handle_notification(void *user, const uint8_t *value, u
 
     pb_type_xbox_obj_t *self = user;
     if (!self) {
+        return;
+    }
+
+    if (self->stadia) {
+        // HID over GATT omits the report ID. Stadia report 3 has 9 bytes.
+        if (size != 9) {
+            return;
+        }
+        xbox_input_map_t input = {0};
+        input.dpad = (value[0] & 15) < 8 ? (value[0] & 15) + 1 : 0;
+        input.x = value[3] * 257u;
+        input.y = value[4] * 257u;
+        input.z = value[5] * 257u;
+        input.rz = value[6] * 257u;
+        input.left_trigger = value[7] * 1023u / 255u;
+        input.right_trigger = value[8] * 1023u / 255u;
+        input.buttons =
+            ((value[2] >> 6) & 1u) |
+            (((value[2] >> 5) & 1u) << 1) |
+            (((value[2] >> 4) & 1u) << 3) |
+            (((value[2] >> 3) & 1u) << 4) |
+            (((value[2] >> 2) & 1u) << 6) |
+            (((value[2] >> 1) & 1u) << 7) |
+            (((value[1] >> 6) & 1u) << 10) |
+            (((value[1] >> 5) & 1u) << 11) |
+            (((value[1] >> 4) & 1u) << 12) |
+            ((value[2] & 1u) << 13) |
+            (((value[1] >> 7) & 1u) << 14);
+        input.upload = value[1] & 1u;
+        self->input_map = input;
         return;
     }
 
@@ -112,6 +144,25 @@ static void pb_type_xbox_handle_notification(void *user, const uint8_t *value, u
 #define _16BIT_AS_LE(x) ((x) & 0xff), (((x) >> 8) & 0xff)
 
 static bool pb_type_xbox_advertisement_matches(void *user, const uint8_t *data, uint8_t length) {
+
+    pb_type_xbox_obj_t *self = user;
+    if (self->stadia) {
+        // Match the HID service or gamepad appearance, then filter by name.
+        for (unsigned i = 0; i < length && data[i] && i + data[i] < length; i += data[i] + 1) {
+            uint8_t type = data[i + 1];
+            if (type == 0x02 || type == 0x03) {
+                for (unsigned j = i + 2; j + 1 <= i + data[i]; j += 2) {
+                    if (data[j] == 0x12 && data[j + 1] == 0x18) {
+                        return true;
+                    }
+                }
+            }
+            if (type == 0x19 && data[i] >= 3 && data[i + 2] == 0xc4 && data[i + 3] == 0x03) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     // The controller seems to advertise three different packets, so allow all.
 
@@ -147,14 +198,25 @@ static bool pb_type_xbox_advertisement_matches(void *user, const uint8_t *data, 
 
     // At least one must match.
     return
-        !memcmp(data, advertising_data1, sizeof(advertising_data1)) ||
-        !memcmp(data, advertising_data2, sizeof(advertising_data2)) ||
-        !memcmp(data, advertising_data3, sizeof(advertising_data3));
+        (length >= sizeof(advertising_data1) && !memcmp(data, advertising_data1, sizeof(advertising_data1))) ||
+        (length >= sizeof(advertising_data2) && !memcmp(data, advertising_data2, sizeof(advertising_data2))) ||
+        (length >= sizeof(advertising_data3) && !memcmp(data, advertising_data3, sizeof(advertising_data3)));
 }
 
 static bool pb_type_xbox_advertisement_response_matches(void *user, const uint8_t *data, uint8_t length) {
     pb_type_xbox_obj_t *self = user;
     if (!self) {
+        return false;
+    }
+    if (self->stadia) {
+        const char *name = self->name[0] ? self->name : "Stadia";
+        size_t n = strlen(name);
+        for (unsigned i = 0; i < length && data[i] && i + data[i] < length; i += data[i] + 1) {
+            if ((data[i + 1] == 0x08 || data[i + 1] == 0x09) &&
+                data[i] - 1 >= n && !memcmp(data + i + 2, name, n)) {
+                return true;
+            }
+        }
         return false;
     }
     // Pass if no name filter specified or the given name matches, checking only up to provided name length.
@@ -337,7 +399,7 @@ retry:
         // characteristic on the Elite Series 2 controller. For now limit discovery
         // to find only the first one. It may be possible to find the right one by
         // reading the descriptor instead.
-        .handle_max = 32,
+        .handle_max = self->stadia ? 0xffff : 32,
         .properties = 0x12, // Needed to distinguish it from another char with same UUID.
         .uuid16 = 0x2a4d,
         .request_notification = true,
@@ -423,6 +485,7 @@ static mp_obj_t pb_type_xbox_make_new(const mp_obj_type_t *type, size_t n_args, 
     pb_module_tools_assert_blocking();
 
     pb_type_xbox_obj_t *self = mp_obj_malloc_with_finaliser(pb_type_xbox_obj_t, type);
+    self->stadia = type == &pb_type_iodevices_StadiaController;
     self->joystick_deadzone = pb_obj_get_pct(joystick_deadzone_in);
     self->iter = NULL;
 
@@ -573,6 +636,10 @@ static mp_obj_t pb_type_xbox_rumble(size_t n_args, const mp_obj_t *pos_args, mp_
         PB_ARG_DEFAULT_INT(count, 1),
         PB_ARG_DEFAULT_INT(delay, 100));
 
+    if (self->stadia) {
+        pb_assert(PBIO_ERROR_NOT_SUPPORTED);
+    }
+
     // 1 unit is 10ms, max duration is 250=2500ms.
     mp_int_t duration = pb_obj_get_positive_int(duration_in) / 10;
     mp_int_t delay = pb_obj_get_positive_int(delay_in) / 10;
@@ -654,6 +721,14 @@ static const pb_attr_dict_entry_t pb_type_xbox_attr_dict[] = {
 
 MP_DEFINE_CONST_OBJ_TYPE(pb_type_iodevices_XboxController,
     MP_QSTR_XboxController,
+    MP_TYPE_FLAG_NONE,
+    make_new, pb_type_xbox_make_new,
+    locals_dict, &pb_type_xbox_locals_dict,
+    attr, pb_attribute_handler,
+    protocol, pb_type_xbox_attr_dict);
+
+MP_DEFINE_CONST_OBJ_TYPE(pb_type_iodevices_StadiaController,
+    MP_QSTR_StadiaController,
     MP_TYPE_FLAG_NONE,
     make_new, pb_type_xbox_make_new,
     locals_dict, &pb_type_xbox_locals_dict,
