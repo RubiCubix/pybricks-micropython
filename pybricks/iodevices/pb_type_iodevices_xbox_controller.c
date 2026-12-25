@@ -96,6 +96,9 @@ typedef struct _pb_type_xbox_obj_t {
      */
     uint16_t hid_report_char_handle;
     bool stadia;
+    uint32_t notifications;
+    uint32_t rejected;
+    uint32_t last_size;
 } pb_type_xbox_obj_t;
 
 // Handles LEGO Wireless protocol messages from the XBOX Device.
@@ -107,8 +110,11 @@ static void pb_type_xbox_handle_notification(void *user, const uint8_t *value, u
     }
 
     if (self->stadia) {
+        self->notifications++;
+        self->last_size = size;
         // HID over GATT omits the report ID. Stadia report 3 has 10 bytes.
         if (size != 10) {
+            self->rejected++;
             return;
         }
         xbox_input_map_t input = {0};
@@ -488,6 +494,9 @@ static mp_obj_t pb_type_xbox_make_new(const mp_obj_type_t *type, size_t n_args, 
 
     pb_type_xbox_obj_t *self = mp_obj_malloc_with_finaliser(pb_type_xbox_obj_t, type);
     self->stadia = type == &pb_type_iodevices_StadiaController;
+    self->notifications = 0;
+    self->rejected = 0;
+    self->last_size = 0;
     self->joystick_deadzone = pb_obj_get_pct(joystick_deadzone_in);
     self->iter = NULL;
 
@@ -701,6 +710,42 @@ static mp_obj_t pb_type_xbox_rumble(size_t n_args, const mp_obj_t *pos_args, mp_
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(pb_type_xbox_rumble_obj, 1, pb_type_xbox_rumble);
 
+// Explicitly read the input report to recover state after a missed notification.
+static mp_obj_t pb_type_stadia_refresh(mp_obj_t self_in) {
+    pb_type_xbox_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    if (!self->stadia) {
+        pb_assert(PBIO_ERROR_NOT_SUPPORTED);
+    }
+    pb_module_tools_assert_blocking();
+    pb_type_xbox_get_input(self_in);
+    self->peripheral->char_size = 0;
+    pb_assert(pbio_bluetooth_peripheral_read_characteristic(self->peripheral, self->hid_report_char_handle));
+    pb_type_xbox_await_operation(self_in);
+    if (self->peripheral->char_size != 10) {
+        pb_assert(PBIO_ERROR_IO);
+    }
+    // Keep notification statistics separate from explicit reads.
+    uint32_t count = self->notifications;
+    uint32_t size = self->last_size;
+    pb_type_xbox_handle_notification(self, self->peripheral->char_data, self->peripheral->char_size);
+    self->notifications = count;
+    self->last_size = size;
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(pb_type_stadia_refresh_obj, pb_type_stadia_refresh);
+
+static mp_obj_t pb_type_stadia_diagnostics(mp_obj_t self_in) {
+    pb_type_xbox_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    mp_obj_t values[] = {
+        mp_obj_new_int_from_uint(self->notifications),
+        mp_obj_new_int_from_uint(self->rejected),
+        mp_obj_new_int_from_uint(self->last_size),
+        mp_obj_new_int(self->hid_report_char_handle),
+    };
+    return mp_obj_new_tuple(MP_ARRAY_SIZE(values), values);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(pb_type_stadia_diagnostics_obj, pb_type_stadia_diagnostics);
+
 static const mp_rom_map_elem_t pb_type_xbox_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_name), MP_ROM_PTR(&pb_type_xbox_name_obj)  },
     { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&pb_type_xbox_close_obj) },
@@ -713,6 +758,8 @@ static const mp_rom_map_elem_t pb_type_xbox_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_joystick_right), MP_ROM_PTR(&pb_type_xbox_joystick_right_obj) },
     { MP_ROM_QSTR(MP_QSTR_triggers), MP_ROM_PTR(&pb_type_xbox_triggers_obj) },
     { MP_ROM_QSTR(MP_QSTR_rumble), MP_ROM_PTR(&pb_type_xbox_rumble_obj) },
+    { MP_ROM_QSTR(MP_QSTR_refresh), MP_ROM_PTR(&pb_type_stadia_refresh_obj) },
+    { MP_ROM_QSTR(MP_QSTR_diagnostics), MP_ROM_PTR(&pb_type_stadia_diagnostics_obj) },
 };
 static MP_DEFINE_CONST_DICT(pb_type_xbox_locals_dict, pb_type_xbox_locals_dict_table);
 
