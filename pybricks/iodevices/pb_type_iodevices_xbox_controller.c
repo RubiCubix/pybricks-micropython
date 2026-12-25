@@ -493,6 +493,7 @@ static mp_obj_t pb_type_xbox_make_new(const mp_obj_type_t *type, size_t n_args, 
     pb_module_tools_assert_blocking();
 
     pb_type_xbox_obj_t *self = mp_obj_malloc_with_finaliser(pb_type_xbox_obj_t, type);
+    self->peripheral = NULL;
     self->stadia = type == &pb_type_iodevices_StadiaController;
     self->notifications = 0;
     self->rejected = 0;
@@ -731,12 +732,17 @@ static mp_obj_t pb_type_stadia_refresh(mp_obj_t self_in) {
     }
     self->peripheral->char_size = 0;
     pb_assert(pbio_bluetooth_peripheral_read_characteristic(self->peripheral, self->hid_report_char_handle));
+    uint32_t count = self->notifications;
     pb_type_xbox_await_operation(self_in);
+    pb_type_xbox_get_input(self_in);
+    // Never overwrite a newer notification with a read response.
+    if (self->notifications != count) {
+        return mp_const_none;
+    }
     if (self->peripheral->char_size != 10) {
         pb_assert(PBIO_ERROR_IO);
     }
     // Keep notification statistics separate from explicit reads.
-    uint32_t count = self->notifications;
     uint32_t size = self->last_size;
     pb_type_xbox_handle_notification(self, self->peripheral->char_data, self->peripheral->char_size);
     self->notifications = count;
@@ -757,7 +763,14 @@ static mp_obj_t pb_type_stadia_diagnostics(mp_obj_t self_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(pb_type_stadia_diagnostics_obj, pb_type_stadia_diagnostics);
 
+static mp_obj_t pb_type_xbox_connected(mp_obj_t self_in) {
+    pb_type_xbox_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    return mp_obj_new_bool(pbdrv_bluetooth_peripheral_is_connected(self->peripheral));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(pb_type_xbox_connected_obj, pb_type_xbox_connected);
+
 static const mp_rom_map_elem_t pb_type_xbox_locals_dict_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_connected), MP_ROM_PTR(&pb_type_xbox_connected_obj) },
     { MP_ROM_QSTR(MP_QSTR_name), MP_ROM_PTR(&pb_type_xbox_name_obj)  },
     { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&pb_type_xbox_close_obj) },
     { MP_ROM_QSTR(MP_QSTR_connect), MP_ROM_PTR(&pb_type_xbox_connect_obj) },
