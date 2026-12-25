@@ -107,16 +107,16 @@ static void pb_type_xbox_handle_notification(void *user, const uint8_t *value, u
     }
 
     if (self->stadia) {
-        // HID over GATT omits the report ID. Stadia report 3 has 9 bytes.
-        if (size != 9) {
+        // HID over GATT omits the report ID. Stadia report 3 has 10 bytes.
+        if (size != 10) {
             return;
         }
         xbox_input_map_t input = {0};
         input.dpad = (value[0] & 15) < 8 ? (value[0] & 15) + 1 : 0;
-        input.x = value[3] * 257u;
-        input.y = value[4] * 257u;
-        input.z = value[5] * 257u;
-        input.rz = value[6] * 257u;
+        input.x = (uint16_t)(32767 + ((int32_t)value[3] - 128) * 32767 / 127);
+        input.y = (uint16_t)(32767 + ((int32_t)value[4] - 128) * 32767 / 127);
+        input.z = (uint16_t)(32767 + ((int32_t)value[5] - 128) * 32767 / 127);
+        input.rz = (uint16_t)(32767 + ((int32_t)value[6] - 128) * 32767 / 127);
         input.left_trigger = value[7] * 1023u / 255u;
         input.right_trigger = value[8] * 1023u / 255u;
         input.buttons =
@@ -147,21 +147,21 @@ static bool pb_type_xbox_advertisement_matches(void *user, const uint8_t *data, 
 
     pb_type_xbox_obj_t *self = user;
     if (self->stadia) {
-        // Match the HID service or gamepad appearance, then filter by name.
+        const char *name = self->name[0] ? self->name : "Stadia";
+        size_t n = strlen(name);
+        bool gamepad = false;
+        bool name_matches = false;
         for (unsigned i = 0; i < length && data[i] && i + data[i] < length; i += data[i] + 1) {
             uint8_t type = data[i + 1];
-            if (type == 0x02 || type == 0x03) {
-                for (unsigned j = i + 2; j + 1 <= i + data[i]; j += 2) {
-                    if (data[j] == 0x12 && data[j + 1] == 0x18) {
-                        return true;
-                    }
-                }
+            if ((type == 0x08 || type == 0x09) &&
+                (size_t)(data[i] - 1) >= n && !memcmp(data + i + 2, name, n)) {
+                name_matches = true;
             }
             if (type == 0x19 && data[i] >= 3 && data[i + 2] == 0xc4 && data[i + 3] == 0x03) {
-                return true;
+                gamepad = true;
             }
         }
-        return false;
+        return gamepad && name_matches;
     }
 
     // The controller seems to advertise three different packets, so allow all.
@@ -209,12 +209,14 @@ static bool pb_type_xbox_advertisement_response_matches(void *user, const uint8_
         return false;
     }
     if (self->stadia) {
-        const char *name = self->name[0] ? self->name : "Stadia";
-        size_t n = strlen(name);
+        // Stadia advertises its name in ADV_IND and HID UUID in SCAN_RSP.
         for (unsigned i = 0; i < length && data[i] && i + data[i] < length; i += data[i] + 1) {
-            if ((data[i + 1] == 0x08 || data[i + 1] == 0x09) &&
-                (size_t)(data[i] - 1) >= n && !memcmp(data + i + 2, name, n)) {
-                return true;
+            if (data[i + 1] == 0x02 || data[i + 1] == 0x03) {
+                for (unsigned j = i + 2; j + 1 <= i + data[i]; j += 2) {
+                    if (data[j] == 0x12 && data[j + 1] == 0x18) {
+                        return true;
+                    }
+                }
             }
         }
         return false;
@@ -399,7 +401,7 @@ retry:
         // characteristic on the Elite Series 2 controller. For now limit discovery
         // to find only the first one. It may be possible to find the right one by
         // reading the descriptor instead.
-        .handle_max = self->stadia ? 0xffff : 32,
+        .handle_max = self->stadia ? 0x0042 : 32,
         .properties = 0x12, // Needed to distinguish it from another char with same UUID.
         .uuid16 = 0x2a4d,
         .request_notification = true,
