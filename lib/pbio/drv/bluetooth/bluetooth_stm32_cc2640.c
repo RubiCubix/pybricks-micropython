@@ -1574,8 +1574,8 @@ static const struct {
     // while connected to Pybricks Code.
     {TGAP_CONN_SCAN_INT, 112},
     {TGAP_CONN_SCAN_WIND, 56},
-    {TGAP_CONN_EST_INT_MIN, 40},
-    {TGAP_CONN_EST_INT_MAX, 40},
+    {TGAP_CONN_EST_INT_MIN, 12},
+    {TGAP_CONN_EST_INT_MAX, 12},
     // scan interval connection established: 48 * 0.625ms = 30ms
     {TGAP_CONN_EST_SCAN_INT, 48},
     // scan window connection established: 48 * 0.625ms = 30ms
