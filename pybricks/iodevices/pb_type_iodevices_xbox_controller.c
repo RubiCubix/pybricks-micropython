@@ -99,6 +99,7 @@ typedef struct _pb_type_xbox_obj_t {
     uint32_t notifications;
     uint32_t rejected;
     uint32_t last_size;
+    bool input_ready;
 } pb_type_xbox_obj_t;
 
 // Handles LEGO Wireless protocol messages from the XBOX Device.
@@ -139,6 +140,7 @@ static void pb_type_xbox_handle_notification(void *user, const uint8_t *value, u
             (((value[1] >> 7) & 1u) << 14);
         input.upload = value[1] & 1u;
         self->input_map = input;
+        self->input_ready = true;
         return;
     }
 
@@ -344,6 +346,12 @@ static pbio_error_t xbox_connect_thread(pbio_os_state_t *state, mp_obj_t parent_
 
     PBIO_OS_ASYNC_BEGIN(state);
 
+    // Reuse a claimed Stadia connection and rediscover its HID handles.
+    if (self->stadia && pbdrv_bluetooth_peripheral_is_connected(self->peripheral)) {
+        pbio_os_timer_set(&self->retry_timer, 0);
+        goto discover;
+    }
+
     // Get available peripheral instance.
     pb_assert(pbio_bluetooth_peripheral_get_available(&self->peripheral, self));
     pbio_os_timer_set(&self->retry_timer, 0);
@@ -376,6 +384,7 @@ retry:
     }
 
     pb_assert(err);
+discover:
     DEBUG_PRINT("Connected to XBOX controller. Discovering HID map.\n");
     // It seems we need to read the (unused) map only once after pairing
     // to make the controller active. We'll still read it every time to
@@ -435,6 +444,14 @@ disconnect:
     PBIO_OS_AWAIT(state, &unused, err = pbio_bluetooth_await_peripheral_command(&unused, self->peripheral));
     DEBUG_PRINT("Disconnect with error code %d.\n", err);
     pb_assert(err);
+
+    // Retry once after a failed Stadia HID discovery, including reused links.
+    if (self->stadia && !self->retry_timer.duration) {
+        PBIO_OS_AWAIT_MS(state, &self->retry_timer, 500);
+        pb_assert(pbio_bluetooth_peripheral_get_available(&self->peripheral, self));
+        self->input_ready = false;
+        goto retry;
+    }
 
     // If the controller was most recently connected to another device like the
     // actual Xbox or a phone, the controller needs to be not just turned on,
@@ -498,6 +515,7 @@ static mp_obj_t pb_type_xbox_make_new(const mp_obj_type_t *type, size_t n_args, 
     self->notifications = 0;
     self->rejected = 0;
     self->last_size = 0;
+    self->input_ready = false;
     self->hid_map_char_handle = 0;
     self->hid_report_char_handle = 0;
     self->joystick_deadzone = pb_obj_get_pct(joystick_deadzone_in);
@@ -533,10 +551,9 @@ static mp_obj_t pb_type_xbox_make_new(const mp_obj_type_t *type, size_t n_args, 
     };
     pbio_error_t err = pbio_bluetooth_peripheral_get_connected(&self->peripheral, self, &scan_config);
 
-    // Stadia needs fresh HID discovery and input state for each program.
+    // Rediscover HID on a reused connection without forcing a disconnect.
     if (self->stadia && err == PBIO_SUCCESS && want_connection) {
-        pb_type_xbox_disconnect(MP_OBJ_FROM_PTR(self));
-        err = PBIO_ERROR_NO_DEV;
+        pb_type_xbox_connect(MP_OBJ_FROM_PTR(self));
     }
 
     // If we aren't already connected, do so now if requested.
@@ -769,7 +786,15 @@ static mp_obj_t pb_type_xbox_connected(mp_obj_t self_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(pb_type_xbox_connected_obj, pb_type_xbox_connected);
 
+static mp_obj_t pb_type_stadia_input_ready(mp_obj_t self_in) {
+    pb_type_xbox_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    return mp_obj_new_bool(self->stadia && self->input_ready &&
+        pbdrv_bluetooth_peripheral_is_connected(self->peripheral));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(pb_type_stadia_input_ready_obj, pb_type_stadia_input_ready);
+
 static const mp_rom_map_elem_t pb_type_xbox_locals_dict_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_input_ready), MP_ROM_PTR(&pb_type_stadia_input_ready_obj) },
     { MP_ROM_QSTR(MP_QSTR_connected), MP_ROM_PTR(&pb_type_xbox_connected_obj) },
     { MP_ROM_QSTR(MP_QSTR_name), MP_ROM_PTR(&pb_type_xbox_name_obj)  },
     { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&pb_type_xbox_close_obj) },
