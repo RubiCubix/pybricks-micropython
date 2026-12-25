@@ -497,6 +497,8 @@ static mp_obj_t pb_type_xbox_make_new(const mp_obj_type_t *type, size_t n_args, 
     self->notifications = 0;
     self->rejected = 0;
     self->last_size = 0;
+    self->hid_map_char_handle = 0;
+    self->hid_report_char_handle = 0;
     self->joystick_deadzone = pb_obj_get_pct(joystick_deadzone_in);
     self->iter = NULL;
 
@@ -529,6 +531,12 @@ static mp_obj_t pb_type_xbox_make_new(const mp_obj_type_t *type, size_t n_args, 
         .notification_handler = pb_type_xbox_handle_notification,
     };
     pbio_error_t err = pbio_bluetooth_peripheral_get_connected(&self->peripheral, self, &scan_config);
+
+    // Stadia needs fresh HID discovery and input state for each program.
+    if (self->stadia && err == PBIO_SUCCESS && want_connection) {
+        pb_type_xbox_disconnect(MP_OBJ_FROM_PTR(self));
+        err = PBIO_ERROR_NO_DEV;
+    }
 
     // If we aren't already connected, do so now if requested.
     if (err == PBIO_ERROR_NO_DEV && want_connection) {
@@ -718,6 +726,9 @@ static mp_obj_t pb_type_stadia_refresh(mp_obj_t self_in) {
     }
     pb_module_tools_assert_blocking();
     pb_type_xbox_get_input(self_in);
+    if (!self->hid_report_char_handle) {
+        pb_assert(PBIO_ERROR_IO);
+    }
     self->peripheral->char_size = 0;
     pb_assert(pbio_bluetooth_peripheral_read_characteristic(self->peripheral, self->hid_report_char_handle));
     pb_type_xbox_await_operation(self_in);
